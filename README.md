@@ -1,8 +1,7 @@
 # Rainbow Gnomes
 
-A GNOME Shell extension (built for Zorin OS, works on GNOME Shell 42–44) that
-rethemes **every app icon on the dash** with a customizable **2, 3 or 4 color
-theme**.
+A GNOME Shell extension (built for Zorin OS) that rethemes **every app icon on
+the dash** with a customizable **2, 3 or 4 color theme**.
 
 - Each icon's **dominant color** is detected (hue/saturation weighted histogram).
 - The icon is then remapped onto the palette colors closest to that dominant
@@ -11,6 +10,15 @@ theme**.
   icons get a clean flat look instead of glossy gradients.
 - Toggle *Remove gradients* off for a smooth luminance-ramp look across the
   palette instead.
+
+## Compatibility
+
+| GNOME Shell | Zorin OS | Variant |
+| --- | --- | --- |
+| 45, 46, 47, 48 | Zorin OS 18 | `esm/extension.js` (ESM) |
+| 42, 43, 44 | Zorin OS 17 | `extension.js` (legacy) |
+
+The install script picks the right variant automatically.
 
 ## Installation
 
@@ -60,9 +68,9 @@ Changes apply live — no shell restart needed.
 
 ## How it works
 
-1. The extension scans the shell UI (dash, dash-to-dock style docks / Zorin
-   Taskbar, and app grid containers) for `St.Icon` actors showing non-symbolic
-   app icons.
+1. The extension scans the shell UI (dash, dash-to-dock/dash-to-panel style
+   docks / Zorin Taskbar, and app grid containers) for `St.Icon` actors showing
+   non-symbolic app icons.
 2. For each icon it loads the original texture through `GdkPixbuf`, computes the
    dominant color, and rebuilds the icon so every pixel snaps to the palette
    color nearest to it (flat mode) or follows a luminance ramp across the
@@ -72,13 +80,22 @@ Changes apply live — no shell restart needed.
 4. Changing the theme, the palettes, or the icon theme clears the cache and
    recolors everything immediately.
 
-## Compatibility
+## Troubleshooting
 
-- Zorin OS 17 (GNOME Shell 43) — primary target
-- GNOME Shell 42, 43, 44
+1. Check the extension loaded and processed icons:
 
-GNOME Shell 45+ uses the new ESM extension format and is not supported by this
-version yet.
+   ```bash
+   gnome-extensions info rainbow-gnomes@zilozil
+   journalctl --user -u org.gnome.Shell -g rainbow-gnomes --no-pager | tail -20
+   ```
+
+   You should see `enabled, recolored N app icon(s)`. If you see
+   `skipped icon (...)` lines, the reason is printed there.
+
+2. Make sure you restarted the shell after installing (Wayland: log out/in).
+
+3. If the extension shows as *incompatible*, re-run `./install.sh` — it picks
+   the correct code variant for your GNOME Shell version.
 
 ## Uninstall
 

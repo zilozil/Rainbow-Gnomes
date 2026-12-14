@@ -1,12 +1,11 @@
 // Rainbow Gnomes - recolor dash app icons with a customizable 2/3/4 color palette
+// Legacy variant for GNOME Shell 42-44 (Zorin OS 17). ESM variant lives in esm/.
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 const { GdkPixbuf, Gio, GLib, St } = imports.gi;
 
 const ExtensionUtils = imports.misc.extensionUtils;
 const Main = imports.ui.main;
-
-const Me = ExtensionUtils.getCurrentExtension();
 
 const TARGET_CLASS_RE = /(dash|app-well|icon-grid|dashtopanel|taskbar|dock|zorin)/i;
 const CACHE_LIMIT = 400;
@@ -16,13 +15,14 @@ let _settings = null;
 let _iconThemeSettings = null;
 let _connections = [];
 let _scanTimeoutId = 0;
+let _fingerprint = '';
 
 const _origIcons = new Map();
 const _touchedActors = new Set();
 const _iconCache = new Map();
 const _ourIcons = new Set();
-let _fingerprint = '';
 const _themedFileCache = new Map();
+const _failedIcons = new Set();
 
 function init() {
 }
@@ -37,8 +37,7 @@ function enable() {
     _connections.push([_settings, _settings.connect('changed', () => refreshAll())]);
 
     try {
-        _iconThemeSettings = Gio.Settings.new_with_path(
-            'org.gnome.desktop.interface', '/org/gnome/desktop/interface/');
+        _iconThemeSettings = Gio.Settings.new('org.gnome.desktop.interface');
         _connections.push([_iconThemeSettings,
             _iconThemeSettings.connect('changed::icon-theme', () => refreshAll())]);
     } catch (e) {
@@ -54,6 +53,7 @@ function enable() {
     });
 
     refreshAll();
+    log(`[rainbow-gnomes] enabled, recolored ${_touchedActors.size} app icon(s)`);
 }
 
 function disable() {
@@ -88,6 +88,7 @@ function disable() {
     _iconCache.clear();
     _ourIcons.clear();
     _themedFileCache.clear();
+    _failedIcons.clear();
     _settings = null;
     _iconThemeSettings = null;
 }
@@ -115,6 +116,7 @@ function refreshAll() {
     if (changed) {
         _iconCache.clear();
         _themedFileCache.clear();
+        _failedIcons.clear();
         for (const actor of _touchedActors) {
             const orig = _origIcons.get(actor);
             if (orig)
@@ -123,6 +125,7 @@ function refreshAll() {
     }
 
     scanIcons();
+    log(`[rainbow-gnomes] recolored ${_touchedActors.size} app icon(s)`);
 }
 
 function scanIcons() {
@@ -226,25 +229,37 @@ function recolorGicon(gicon, size, scale) {
     } catch (e) {
         pixbuf = null;
     }
-    if (!pixbuf)
+    if (!pixbuf) {
+        noteFailure(key, 'texture could not be loaded');
         return null;
+    }
 
     let out = null;
     try {
         out = processPixbuf(pixbuf, currentPalette(), _settings.get_boolean('remove-gradients'));
     } catch (e) {
+        noteFailure(key, `pixel processing failed: ${e}`);
         return null;
     }
 
     const icon = pixbufToIcon(out);
-    if (!icon)
+    if (!icon) {
+        noteFailure(key, 'PNG encoding failed');
         return null;
+    }
 
     if (_iconCache.size >= CACHE_LIMIT)
         _iconCache.clear();
     _iconCache.set(key, icon);
     _ourIcons.add(icon);
     return icon;
+}
+
+function noteFailure(key, reason) {
+    if (_failedIcons.has(key))
+        return;
+    _failedIcons.add(key);
+    log(`[rainbow-gnomes] skipped icon (${reason}): ${key}`);
 }
 
 function loadPixbuf(gicon, size) {
@@ -267,6 +282,188 @@ function loadPixbuf(gicon, size) {
         return null;
 
     return GdkPixbuf.Pixbuf.new_from_stream_at_scale(stream, size, size, true, null);
+}
+
+function currentIconThemeName() {
+    try {
+        if (_iconThemeSettings)
+            return _iconThemeSettings.get_string('icon-theme');
+    } catch (e) {
+    }
+    return 'hicolor';
+}
+
+function resolveThemedIconFile(names) {
+    const cacheKey = `${currentIconThemeName()}|${names.join('|')}`;
+    if (_themedFileCache.has(cacheKey))
+        return _themedFileCache.get(cacheKey);
+
+    const file = resolveWithStIconTheme(names) || resolveThemedIconFileManual(names);
+    _themedFileCache.set(cacheKey, file);
+    return file;
+}
+
+function resolveWithStIconTheme(names) {
+    if (!St.IconTheme || !St.IconTheme.get_default)
+        return null;
+    try {
+        const theme = St.IconTheme.get_default();
+        if (!theme)
+            return null;
+        for (const name of names) {
+            const info = theme.lookup_icon(name, 96, St.IconLookupFlags.USE_BUILTIN);
+            if (!info)
+                continue;
+            const filename = info.get_filename();
+            if (filename)
+                return Gio.File.new_for_path(filename);
+        }
+    } catch (e) {
+        return null;
+    }
+    return null;
+}
+
+function resolveThemedIconFileManual(names) {
+    const theme = currentIconThemeName();
+    const themes = [theme];
+    for (const inherited of themeInherits(theme))
+        if (!themes.includes(inherited))
+            themes.push(inherited);
+    for (const fallback of ['hicolor', 'Adwaita', 'gnome', 'Adwaita-maia', 'Yaru'])
+        if (!themes.includes(fallback))
+            themes.push(fallback);
+
+    const bases = [
+        GLib.build_filenamev([GLib.get_home_dir(), '.icons']),
+        GLib.build_filenamev([GLib.get_home_dir(), '.local', 'share', 'icons']),
+        '/usr/share/icons',
+        '/usr/share/pixmaps',
+    ];
+    const extensions = ['.svg', '.png', '.xpm'];
+
+    for (const name of names) {
+        for (const base of bases) {
+            for (const ext of extensions) {
+                const path = GLib.build_filenamev([base, `${name}${ext}`]);
+                if (GLib.file_test(path, GLib.FileTest.EXISTS))
+                    return Gio.File.new_for_path(path);
+            }
+
+            for (const themeName of themes) {
+                const themeDir = GLib.build_filenamev([base, themeName]);
+                if (!GLib.file_test(themeDir, GLib.FileTest.IS_DIR))
+                    continue;
+
+                const candidates = [];
+                const subDirs = listDirectory(themeDir) || [];
+
+                for (const sub of subDirs) {
+                    const appsDir = GLib.build_filenamev([themeDir, sub, 'apps']);
+                    if (!GLib.file_test(appsDir, GLib.FileTest.IS_DIR))
+                        continue;
+                    let size = -1;
+                    const sizeMatch = /^(\d+)x\1$/.exec(sub);
+                    if (sizeMatch)
+                        size = parseInt(sizeMatch[1], 10);
+                    for (const ext of extensions) {
+                        const path = GLib.build_filenamev([appsDir, `${name}${ext}`]);
+                        if (GLib.file_test(path, GLib.FileTest.EXISTS))
+                            candidates.push([path, size]);
+                    }
+                }
+
+                const flatApps = GLib.build_filenamev([themeDir, 'apps']);
+                if (GLib.file_test(flatApps, GLib.FileTest.IS_DIR)) {
+                    for (const ext of extensions) {
+                        const path = GLib.build_filenamev([flatApps, `${name}${ext}`]);
+                        if (GLib.file_test(path, GLib.FileTest.EXISTS))
+                            candidates.push([path, -1]);
+                    }
+                }
+
+                if (candidates.length > 0) {
+                    const best = pickBestFile(candidates, 96);
+                    if (best)
+                        return Gio.File.new_for_path(best);
+                }
+            }
+        }
+    }
+
+    return null;
+}
+
+function themeInherits(themeName) {
+    const inherits = [];
+    const bases = [
+        GLib.build_filenamev([GLib.get_home_dir(), '.icons']),
+        GLib.build_filenamev([GLib.get_home_dir(), '.local', 'share', 'icons']),
+        '/usr/share/icons',
+    ];
+    for (const base of bases) {
+        const indexFile = GLib.build_filenamev([base, themeName, 'index.theme']);
+        if (!GLib.file_test(indexFile, GLib.FileTest.EXISTS))
+            continue;
+        const [, contents] = GLib.file_get_contents(indexFile);
+        if (!contents)
+            continue;
+        const text = new TextDecoder().decode(contents);
+        let inSection = false;
+        for (const line of text.split('\n')) {
+            const trimmed = line.trim();
+            if (trimmed.startsWith('[')) {
+                inSection = trimmed.toLowerCase() === '[icon theme]';
+                continue;
+            }
+            if (!inSection)
+                continue;
+            const match = /^Inherits\s*=\s*(.+)$/i.exec(trimmed);
+            if (match) {
+                for (const part of match[1].split(','))
+                    if (part.trim())
+                        inherits.push(part.trim());
+            }
+        }
+        break;
+    }
+    return inherits;
+}
+
+function listDirectory(path) {
+    try {
+        const dir = Gio.File.new_for_path(path);
+        if (!dir.query_exists(null))
+            return null;
+        const enumerator = dir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
+        const names = [];
+        let info;
+        while ((info = enumerator.next_file(null)) !== null)
+            names.push(info.get_name());
+        enumerator.close(null);
+        return names;
+    } catch (e) {
+        return null;
+    }
+}
+
+function pickBestFile(candidates, requestedSize) {
+    let best = null;
+    let bestScore = -Infinity;
+    for (const [path, size] of candidates) {
+        let score;
+        if (size === -1)
+            score = 100000;
+        else if (size >= requestedSize)
+            score = 50000 - (size - requestedSize);
+        else
+            score = size;
+        if (score > bestScore) {
+            bestScore = score;
+            best = path;
+        }
+    }
+    return best;
 }
 
 function currentPalette() {
@@ -481,194 +678,35 @@ function processPixbuf(pixbuf, palette, flat) {
 
 function pixbufToIcon(pixbuf) {
     try {
-        const res = pixbuf.save_to_bufferv('png', [], []);
-        let bytes = null;
-        if (Array.isArray(res)) {
-            for (const part of res) {
-                if (part instanceof GLib.Bytes) {
-                    bytes = part;
-                    break;
-                }
-                if (part instanceof Uint8Array)
-                    bytes = GLib.Bytes.new(part);
-            }
-            if (!bytes && res.length > 0 && res[res.length - 1] instanceof Uint8Array)
-                bytes = GLib.Bytes.new(res[res.length - 1]);
-        } else if (res instanceof GLib.Bytes) {
-            bytes = res;
-        } else if (res instanceof Uint8Array) {
-            bytes = GLib.Bytes.new(res);
-        }
+        const stream = Gio.MemoryOutputStream.new_resizable();
+        pixbuf.save_to_streamv(stream, 'png', [], [], null);
+        const bytes = stream.steal_as_bytes();
         if (!bytes || bytes.get_size() === 0)
             return null;
         return Gio.BytesIcon.new(bytes);
     } catch (e) {
-        return null;
-    }
-}
-
-function iconSearchDirs() {
-    return [
-        GLib.build_filenamev([GLib.get_home_dir(), '.icons']),
-        GLib.build_filenamev([GLib.get_home_dir(), '.local', 'share', 'icons']),
-        '/usr/share/icons',
-        '/usr/share/pixmaps',
-    ];
-}
-
-function currentIconThemeName() {
-    try {
-        if (_iconThemeSettings)
-            return _iconThemeSettings.get_string('icon-theme');
-    } catch (e) {
-    }
-    return 'hicolor';
-}
-
-function themeInherits(themeName) {
-    const inherits = [];
-    for (const base of iconSearchDirs()) {
-        const indexFile = GLib.build_filenamev([base, themeName, 'index.theme']);
-        if (!GLib.file_test(indexFile, GLib.FileTest.EXISTS))
-            continue;
-        const [, contents] = GLib.file_get_contents(indexFile);
-        if (!contents)
-            continue;
-        const text = new TextDecoder().decode(contents);
-        let inSection = false;
-        for (const line of text.split('\n')) {
-            const trimmed = line.trim();
-            if (trimmed.startsWith('[')) {
-                inSection = trimmed.toLowerCase() === '[icon theme]';
-                continue;
-            }
-            if (!inSection)
-                continue;
-            const match = /^Inherits\s*=\s*(.+)$/i.exec(trimmed);
-            if (match) {
-                for (const part of match[1].split(','))
-                    if (part.trim())
-                        inherits.push(part.trim());
-            }
-        }
-        break;
-    }
-    return inherits;
-}
-
-function listDirectory(path) {
-    try {
-        const dir = Gio.File.new_for_path(path);
-        if (!dir.query_exists(null))
-            return null;
-        const enumerator = dir.enumerate_children('standard::name', Gio.FileQueryInfoFlags.NONE, null);
-        const names = [];
-        let info;
-        while ((info = enumerator.next_file(null)) !== null)
-            names.push(info.get_name());
-        enumerator.close(null);
-        return names;
-    } catch (e) {
-        return null;
-    }
-}
-
-function pickBestFile(candidates, requestedSize) {
-    let best = null;
-    let bestScore = -Infinity;
-    for (const [path, size] of candidates) {
-        let score;
-        if (size === -1)
-            score = 100000;
-        else if (size >= requestedSize)
-            score = 50000 - (size - requestedSize);
-        else
-            score = size;
-        if (score > bestScore) {
-            bestScore = score;
-            best = path;
-        }
-    }
-    return best;
-}
-
-function resolveThemedIconFile(names) {
-    const theme = currentIconThemeName();
-    const cacheKey = `${theme}|${names.join('|')}`;
-    if (_themedFileCache.has(cacheKey))
-        return _themedFileCache.get(cacheKey);
-
-    const themes = [theme];
-    for (const inherited of themeInherits(theme))
-        if (!themes.includes(inherited))
-            themes.push(inherited);
-    for (const fallback of ['hicolor', 'Adwaita', 'gnome', 'Adwaita-maia', 'Yaru'])
-        if (!themes.includes(fallback))
-            themes.push(fallback);
-
-    const bases = iconSearchDirs();
-    const extensions = ['.svg', '.png', '.xpm'];
-    let result = null;
-
-    for (const name of names) {
-        for (const base of bases) {
-            for (const ext of extensions) {
-                const path = GLib.build_filenamev([base, `${name}${ext}`]);
-                if (GLib.file_test(path, GLib.FileTest.EXISTS)) {
-                    result = Gio.File.new_for_path(path);
-                    break;
-                }
-            }
-            if (result)
-                break;
-
-            for (const themeName of themes) {
-                const themeDir = GLib.build_filenamev([base, themeName]);
-                if (!GLib.file_test(themeDir, GLib.FileTest.IS_DIR))
-                    continue;
-
-                const candidates = [];
-                const subDirs = listDirectory(themeDir) || [];
-
-                for (const sub of subDirs) {
-                    const appsDir = GLib.build_filenamev([themeDir, sub, 'apps']);
-                    if (!GLib.file_test(appsDir, GLib.FileTest.IS_DIR))
-                        continue;
-                    let size = -1;
-                    const sizeMatch = /^(\d+)x\1$/.exec(sub);
-                    if (sizeMatch)
-                        size = parseInt(sizeMatch[1], 10);
-                    for (const ext of extensions) {
-                        const path = GLib.build_filenamev([appsDir, `${name}${ext}`]);
-                        if (GLib.file_test(path, GLib.FileTest.EXISTS))
-                            candidates.push([path, size]);
-                    }
-                }
-
-                const flatApps = GLib.build_filenamev([themeDir, 'apps']);
-                if (GLib.file_test(flatApps, GLib.FileTest.IS_DIR)) {
-                    for (const ext of extensions) {
-                        const path = GLib.build_filenamev([flatApps, `${name}${ext}`]);
-                        if (GLib.file_test(path, GLib.FileTest.EXISTS))
-                            candidates.push([path, -1]);
-                    }
-                }
-
-                if (candidates.length > 0) {
-                    const best = pickBestFile(candidates, 96);
-                    if (best) {
-                        result = Gio.File.new_for_path(best);
+        try {
+            const res = pixbuf.save_to_bufferv('png', [], []);
+            let bytes = null;
+            if (Array.isArray(res)) {
+                for (const part of res) {
+                    if (part instanceof GLib.Bytes) {
+                        bytes = part;
                         break;
                     }
+                    if (part instanceof Uint8Array)
+                        bytes = GLib.Bytes.new(part);
                 }
+            } else if (res instanceof GLib.Bytes) {
+                bytes = res;
+            } else if (res instanceof Uint8Array) {
+                bytes = GLib.Bytes.new(res);
             }
-            if (result)
-                break;
+            if (!bytes || bytes.get_size() === 0)
+                return null;
+            return Gio.BytesIcon.new(bytes);
+        } catch (e2) {
+            return null;
         }
-        if (result)
-            break;
     }
-
-    _themedFileCache.set(cacheKey, result);
-    return result;
 }
