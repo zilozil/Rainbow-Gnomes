@@ -1,0 +1,4 @@
+schemas/gschemas.compiled
+*.compiled
+*.mo
+__pycache__/

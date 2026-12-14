@@ -1,0 +1,9 @@
+{
+    "uuid": "rainbow-gnomes@zilozil",
+    "name": "Rainbow Gnomes",
+    "description": "Recolor every app icon on the dash with a customizable 2, 3 or 4 color theme. Each icon is mapped to the theme colors based on its dominant color, and gradients are removed for a clean flat look.",
+    "shell-version": ["42", "43", "44"],
+    "url": "https://github.com/zilozil/Rainbow-Gnomes",
+    "settings-schema": "org.gnome.shell.extensions.rainbow-gnomes",
+    "version": 1
+}

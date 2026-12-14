@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <schema id="org.gnome.shell.extensions.rainbow-gnomes" path="/org/gnome/shell/extensions/rainbow-gnomes/">
+    <key type="s" name="color-count">
+      <default>"3"</default>
+      <summary>Number of theme colors</summary>
+      <description>How many colors the active theme uses: 2, 3 or 4.</description>
+    </key>
+    <key type="s" name="theme-2-colors">
+      <default>"#ff5f6d,#ffc371"</default>
+      <summary>2-color theme palette</summary>
+      <description>Comma-separated hex colors used when color-count is 2.</description>
+    </key>
+    <key type="s" name="theme-3-colors">
+      <default>"#f7b733,#fc4a1a,#4facfe"</default>
+      <summary>3-color theme palette</summary>
+      <description>Comma-separated hex colors used when color-count is 3.</description>
+    </key>
+    <key type="s" name="theme-4-colors">
+      <default>"#f857a6,#ff5858,#ffc371,#38b6ff"</default>
+      <summary>4-color theme palette</summary>
+      <description>Comma-separated hex colors used when color-count is 4.</description>
+    </key>
+    <key type="b" name="remove-gradients">
+      <default>true</default>
+      <summary>Remove gradients</summary>
+      <description>When true, icons are quantized to flat theme colors with no gradients. When false, icon luminance is mapped onto a smooth ramp across the palette.</description>
+    </key>
+  </schema>
+</schemalist>
